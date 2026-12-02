@@ -94,6 +94,16 @@ class AppServiceProvider extends ServiceProvider
             Limit::perDay(60)->by('target:d:'.self::tokenKey($request)),
         ]);
 
+        // v1/public/*: no token, so per IP. A pizzeria's applicants arrive from
+        // all over; the apply POST also gets the tighter public-apply below.
+        RateLimiter::for('public', fn (Request $request) => Limit::perMinute(60)->by('p:'.$request->ip()));
+
+        // POST v1/public/openings/{slug}/apply: a person fills the form once.
+        RateLimiter::for('public-apply', fn (Request $request) => [
+            Limit::perMinute(5)->by('m:'.$request->ip()),
+            Limit::perHour(30)->by('h:'.$request->ip()),
+        ]);
+
         // auth.secret.key routes: per secret and IP. The secret is read the
         // way CheckSecretKeyMiddleware reads it, and only its hash is kept.
         RateLimiter::for('service-secret', function (Request $request) {
