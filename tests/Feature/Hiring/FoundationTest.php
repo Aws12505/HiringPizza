@@ -20,7 +20,6 @@ use Database\Seeders\HiringWorkflowSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
-use Tests\Concerns\FakesAuthServer;
 use Tests\Concerns\MakesHiringFixtures;
 use Tests\TestCase;
 
@@ -75,7 +74,8 @@ class FoundationTest extends TestCase
         $questions = collect($workflow->firstStage()->settings['questions'])->pluck('key')->all();
         $this->assertSame(['age_18', 'availability', 'worked_pizza'], $questions);
 
-        $automation = $workflow->firstStage()->automations()->sole();
+        // run() also seeds the emailing automations (see HiringWorkflowSeeder::addStandardAutomations).
+        $automation = $workflow->firstStage()->automations()->where('name', 'Reject under 18')->sole();
         $this->assertSame(AutomationTrigger::AnswersSubmitted, $automation->trigger);
         $this->assertSame('answers.age_18', $automation->conditions['rules'][0]['field']);
         $this->assertSame('reject', $automation->actions[0]['type']);

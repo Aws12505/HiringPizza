@@ -3,25 +3,46 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\Hiring\DocumentTemplateRequest;
+use App\Models\DocumentTemplate;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response;
 
-/**
- * Placeholder from the foundation so the routes register: agent B5 replaces
- * this file with the real controller (same method names).
- */
 class DocumentTemplateController extends Controller
 {
-    public function store(): never
+    public function store(DocumentTemplateRequest $request): JsonResponse
     {
-        abort(501);
+        $template = DocumentTemplate::query()->create($request->payload());
+
+        return response()->json(['data' => $template], 201);
     }
 
-    public function update(): never
+    public function update(DocumentTemplateRequest $request, int $template): JsonResponse
     {
-        abort(501);
+        $template = DocumentTemplate::query()->find($template);
+
+        if ($template === null) {
+            return response()->json(['message' => 'Not found'], 404);
+        }
+
+        $template->update($request->payload());
+
+        return response()->json(['data' => $template->refresh()]);
     }
 
-    public function destroy(): never
+    /**
+     * Documents already sent keep their own snapshot; their template link just clears.
+     */
+    public function destroy(int $template): JsonResponse|Response
     {
-        abort(501);
+        $template = DocumentTemplate::query()->find($template);
+
+        if ($template === null) {
+            return response()->json(['message' => 'Not found'], 404);
+        }
+
+        $template->delete();
+
+        return response()->noContent();
     }
 }

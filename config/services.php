@@ -57,6 +57,12 @@ return [
         'url' => env('LC_PORTAL_URL'),
     ],
 
+    // The wall-clock zone interview slots are entered in (series start/end
+    // times) and shown in emails. Slots are stored in UTC.
+    'hiring' => [
+        'timezone' => env('HIRING_TIMEZONE', 'America/New_York'),
+    ],
+
     // Shared-secret header for the export routes (routes/api.php). Blank means
     // those four routes return 500 — set it or they cannot be used at all.
     'x_secret_key' => env('X_SECRET_KEY'),

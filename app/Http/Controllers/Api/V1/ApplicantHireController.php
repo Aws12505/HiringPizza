@@ -3,15 +3,22 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\Hiring\ApplicantHireRequest;
+use App\Services\Hiring\ApplicantHireService;
+use Illuminate\Http\JsonResponse;
 
-/**
- * Placeholder from the foundation so the routes register: agent B5 replaces
- * this file with the real controller (same method names).
- */
 class ApplicantHireController extends Controller
 {
-    public function hire(): never
+    public function __construct(private readonly ApplicantHireService $hires) {}
+
+    /**
+     * Creates the Employee from the payload, links it to the applicant and moves
+     * the applicant to the workflow's hired stage.
+     */
+    public function hire(ApplicantHireRequest $request, string $storeId, int $applicant): JsonResponse
     {
-        abort(501);
+        $result = $this->hires->hire($request->applicant(), $request->validated(), $request);
+
+        return response()->json(['data' => $result], 201);
     }
 }

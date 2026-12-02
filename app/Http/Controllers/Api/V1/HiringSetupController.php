@@ -3,15 +3,15 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\Hiring\HiringWorkflowService;
+use Illuminate\Http\JsonResponse;
 
-/**
- * Placeholder from the foundation so the routes register: agent B1 replaces
- * this file with the real controller (same method names).
- */
 class HiringSetupController extends Controller
 {
-    public function catalog(): never
+    public function __construct(private readonly HiringWorkflowService $service) {}
+
+    public function catalog(): JsonResponse
     {
-        abort(501);
+        return response()->json(['data' => $this->service->catalog()]);
     }
 }

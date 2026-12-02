@@ -4,6 +4,7 @@ namespace App\Services\Hiring;
 
 use App\Enums\ApplicantStatus;
 use App\Enums\AutomationTrigger;
+use App\Enums\DocumentStatus;
 use App\Enums\StageType;
 use App\Jobs\PublishOutboxEventJob;
 use App\Models\Applicant;
@@ -80,6 +81,10 @@ class ApplicantPipelineService
             ]);
         });
 
+        if ($to->type === StageType::Documents) {
+            $this->sendStageDocuments($applicant, $to, $userId);
+        }
+
         $this->automations->fire($applicant, AutomationTrigger::EnteredStage->value);
 
         return $applicant;
@@ -94,6 +99,27 @@ class ApplicantPipelineService
         $rejected = $workflow->rejectedStage() ?? throw new \RuntimeException('The workflow has no rejected stage.');
 
         return $this->moveTo($applicant, $rejected, $actor, $userId, $reason);
+    }
+
+    /**
+     * A documents stage sends its document templates on entry, except the
+     * ones the applicant already completed (moving back and forth does not ask
+     * them to sign twice). Runs before the stage's automations so a "your
+     * paperwork is ready" email finds the documents in place.
+     */
+    private function sendStageDocuments(Applicant $applicant, HiringWorkflowStage $stage, ?int $userId): void
+    {
+        $templateIds = array_map('intval', (array) ($stage->settings['document_template_ids'] ?? []));
+        $completed = $applicant->documents()
+            ->where('status', DocumentStatus::Completed->value)
+            ->pluck('document_template_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $toSend = array_values(array_diff($templateIds, $completed));
+
+        if ($toSend !== []) {
+            app(ApplicantDocumentService::class)->send($applicant, $toSend, $userId);
+        }
     }
 
     private function recordEvent(string $subject, array $data): void

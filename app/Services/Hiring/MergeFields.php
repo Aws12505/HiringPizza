@@ -57,7 +57,7 @@ class MergeFields
                 ->sortBy('starts_at')
                 ->first();
 
-            $values['interview_time'] = $slot ? $slot->starts_at->format('l, F j, Y \a\t g:i A') : '';
+            $values['interview_time'] = $slot ? $slot->starts_at->timezone(config('services.hiring.timezone'))->format('l, F j, Y \a\t g:i A T') : '';
             $values['interview_location'] = (string) $slot?->location;
         }
 

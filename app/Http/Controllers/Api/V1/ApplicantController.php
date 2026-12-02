@@ -3,50 +3,120 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\Hiring\ApplicantIndexRequest;
+use App\Http\Requests\Api\V1\Hiring\ApplicantMoveRequest;
+use App\Http\Requests\Api\V1\Hiring\ApplicantNoteRequest;
+use App\Http\Requests\Api\V1\Hiring\ApplicantOwnerRequest;
+use App\Http\Requests\Api\V1\Hiring\ApplicantRejectRequest;
+use App\Models\Applicant;
+use App\Services\Hiring\ApplicantActionService;
+use App\Services\Hiring\ApplicantQueryService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\Response;
 
-/**
- * Placeholder from the foundation so the routes register: agent B1 replaces
- * this file with the real controller (same method names).
- */
 class ApplicantController extends Controller
 {
-    public function index(): never
+    public function __construct(
+        private readonly ApplicantQueryService $queries,
+        private readonly ApplicantActionService $actions,
+    ) {}
+
+    public function index(ApplicantIndexRequest $request, string $storeNumber): JsonResponse
     {
-        abort(501);
+        $store = $this->queries->resolveStoreByNumber($storeNumber);
+
+        return response()->json($this->queries->index($store, [], $request->validated()));
     }
 
-    public function show(): never
+    public function indexGlobal(ApplicantIndexRequest $request): JsonResponse
     {
-        abort(501);
+        $filters = $request->validated();
+
+        $storeIds = collect($filters['storeIds'] ?? [])
+            ->map(fn (string $number) => $this->queries->resolveStoreByNumber($number)->id)
+            ->all();
+
+        return response()->json($this->queries->index(null, $storeIds, $filters));
     }
 
-    public function move(): never
+    public function show(string $storeNumber, Applicant $applicant): JsonResponse
     {
-        abort(501);
+        if (! $this->belongsToStore($storeNumber, $applicant)) {
+            return $this->notFound();
+        }
+
+        return response()->json(['data' => $this->queries->detail($applicant)]);
     }
 
-    public function reject(): never
+    public function move(ApplicantMoveRequest $request, string $storeNumber, Applicant $applicant): JsonResponse
     {
-        abort(501);
+        if (! $this->belongsToStore($storeNumber, $applicant)) {
+            return $this->notFound();
+        }
+
+        $applicant = $this->actions->move($applicant, (int) $request->validated('stage_id'));
+
+        return response()->json(['data' => $this->queries->detail($applicant)]);
     }
 
-    public function note(): never
+    public function reject(ApplicantRejectRequest $request, string $storeNumber, Applicant $applicant): JsonResponse
     {
-        abort(501);
+        if (! $this->belongsToStore($storeNumber, $applicant)) {
+            return $this->notFound();
+        }
+
+        $applicant = $this->actions->reject($applicant, $request->validated('reason'));
+
+        return response()->json(['data' => $this->queries->detail($applicant)]);
     }
 
-    public function owner(): never
+    public function note(ApplicantNoteRequest $request, string $storeNumber, Applicant $applicant): JsonResponse
     {
-        abort(501);
+        if (! $this->belongsToStore($storeNumber, $applicant)) {
+            return $this->notFound();
+        }
+
+        $event = $this->actions->note($applicant, $request->validated('body'));
+
+        return response()->json(['data' => $this->queries->event($event->load('user:id,name'))], 201);
     }
 
-    public function resume(): never
+    public function owner(ApplicantOwnerRequest $request, string $storeNumber, Applicant $applicant): JsonResponse
     {
-        abort(501);
+        if (! $this->belongsToStore($storeNumber, $applicant)) {
+            return $this->notFound();
+        }
+
+        $applicant = $this->actions->setOwner($applicant, $request->validated('user_id'));
+
+        return response()->json(['data' => $this->queries->detail($applicant)]);
     }
 
-    public function indexGlobal(): never
+    public function resume(string $storeNumber, Applicant $applicant): Response|JsonResponse
     {
-        abort(501);
+        if (! $this->belongsToStore($storeNumber, $applicant)) {
+            return $this->notFound();
+        }
+
+        $disk = Storage::disk('local');
+
+        if (! $applicant->resume_path || ! $disk->exists($applicant->resume_path)) {
+            return $this->notFound();
+        }
+
+        return $disk->download($applicant->resume_path, $applicant->resume_name ?: basename($applicant->resume_path));
+    }
+
+    private function belongsToStore(string $storeNumber, Applicant $applicant): bool
+    {
+        $store = $this->queries->resolveStoreByNumber($storeNumber);
+
+        return (int) $applicant->opening()->value('store_id') === (int) $store->id;
+    }
+
+    private function notFound(): JsonResponse
+    {
+        return response()->json(['message' => 'Not found'], 404);
     }
 }
