@@ -15,7 +15,10 @@ return new class extends Migration
             $table->string('name');
             // StageType: collect, review, interview, documents, hired, rejected.
             $table->string('type', 32);
-            $table->json('settings')->nullable();
+            // Interview stages only (null elsewhere). Collect questions and documents
+            // stages live in hiring_stage_questions / hiring_stage_document_templates.
+            $table->string('location')->nullable();
+            $table->unsignedInteger('min_notice_hours')->nullable();
             $table->timestamps();
 
             $table->index(['hiring_workflow_id', 'position']);

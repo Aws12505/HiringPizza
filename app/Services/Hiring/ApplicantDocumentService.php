@@ -32,7 +32,7 @@ class ApplicantDocumentService
             $documents = new Collection;
             $sent = [];
 
-            $templates = DocumentTemplate::query()->whereIn('id', $templateIds)->get()->keyBy('id');
+            $templates = DocumentTemplate::query()->with('fieldRows')->whereIn('id', $templateIds)->get()->keyBy('id');
 
             foreach ($templateIds as $templateId) {
                 $template = $templates->get($templateId);
@@ -56,7 +56,7 @@ class ApplicantDocumentService
                     'document_template_id' => $template->id,
                     'name' => $template->name,
                     'body' => MergeFields::render($template->body, $applicant),
-                    'fields' => $template->fields ?? [],
+                    'fields' => $template->fields,
                     'status' => DocumentStatus::Sent,
                     'sent_by_user_id' => $userId,
                 ]));

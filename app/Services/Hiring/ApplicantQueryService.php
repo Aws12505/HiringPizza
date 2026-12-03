@@ -53,6 +53,7 @@ class ApplicantQueryService
                 'opening.store:id,store_number',
                 'stage:id,name,type',
                 'owner:id,name',
+                'answerRows',
             ])
             ->withCount(['documents as documents_pending_count' => fn (Builder $q) => $q
                 ->where('status', '!=', DocumentStatus::Completed->value)])
@@ -81,6 +82,7 @@ class ApplicantQueryService
             'opening.store:id,store_number',
             'stage',
             'owner:id,name',
+            'answerRows',
         ]);
 
         $stages = HiringWorkflowStage::query()
@@ -89,13 +91,14 @@ class ApplicantQueryService
             ->orderBy('id')
             ->get();
 
-        $events = $applicant->events()->with('user:id,name')
+        $events = $applicant->events()->with(['user:id,name', 'items'])
             ->orderByDesc('created_at')->orderByDesc('id')->get();
 
         $bookings = $applicant->bookings()->with('slot')->orderByDesc('id')->get();
 
         $documents = $applicant->documents()
-            ->select(['id', 'applicant_id', 'document_template_id', 'name', 'fields', 'status', 'viewed_at', 'completed_at', 'pdf_path', 'sent_by_user_id', 'created_at'])
+            ->select(['id', 'applicant_id', 'document_template_id', 'name', 'status', 'viewed_at', 'completed_at', 'pdf_path', 'sent_by_user_id', 'created_at'])
+            ->with('fieldRows')
             ->orderBy('id')->get();
 
         return array_merge($applicant->attributesToArray(), [
@@ -224,19 +227,13 @@ class ApplicantQueryService
      * The answers, with a file answer as its name only: the storage path stays
      * private, the file is downloaded from answers/{key}/file.
      *
-     * @return array<string, mixed>|null
+     * @return array<string, mixed>
      */
-    private function answers(Applicant $applicant): ?array
+    private function answers(Applicant $applicant): array
     {
-        $answers = $applicant->answers;
-
-        if (! is_array($answers)) {
-            return null;
-        }
-
         return array_map(
             fn ($value) => is_array($value) && array_key_exists('path', $value) ? ['name' => $value['name'] ?? null] : $value,
-            $answers,
+            $applicant->answers,
         );
     }
 

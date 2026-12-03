@@ -285,7 +285,7 @@ class PublicApplicantTest extends TestCase
             'answers_files' => ['age_18' => UploadedFile::fake()->create('yes.png', 10, 'image/png')],
         ], ['Accept' => 'application/json'])->assertStatus(422)->assertJsonValidationErrors('answers_files');
 
-        $this->assertNull($applicant->fresh()->answers);
+        $this->assertSame([], $applicant->fresh()->answers);
         $this->assertSame([], Storage::disk('local')->allFiles());
     }
 

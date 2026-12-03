@@ -13,11 +13,10 @@ return new class extends Migration
             $table->foreignId('applicant_id')->constrained('applicants')->cascadeOnDelete();
             $table->foreignId('document_template_id')->nullable()->constrained('document_templates')->nullOnDelete();
             $table->string('name');
-            // Snapshots of the template at send time.
+            // Snapshot of the template body at send time; its fields are
+            // snapshotted in applicant_document_fields, what the applicant
+            // filled in lives encrypted in applicant_document_values.
             $table->longText('body');
-            $table->json('fields');
-            // Encrypted array of what the applicant filled in (SSN, signature, ...).
-            $table->text('values')->nullable();
             // DocumentStatus.
             $table->string('status', 16)->default('sent');
             $table->timestamp('viewed_at')->nullable();

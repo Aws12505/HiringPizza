@@ -14,8 +14,8 @@ return new class extends Migration
             $table->string('name')->nullable();
             // AutomationTrigger.
             $table->string('trigger', 32);
-            $table->json('conditions')->nullable();
-            $table->json('actions');
+            // 'all' or 'any'; null means no conditions (rows in hiring_automation_conditions).
+            $table->string('condition_match', 8)->nullable();
             $table->unsignedInteger('delay_minutes')->default(0);
             $table->unsignedInteger('idle_hours')->nullable();
             $table->boolean('is_active')->default(true);

@@ -23,7 +23,7 @@ class ApplicantTimeline
             'type' => $type,
             'actor' => $actor,
             'user_id' => $userId,
-            'data' => $data === [] ? null : $data,
+            'data' => $data,
         ]);
 
         $applicant->forceFill(['last_activity_at' => now()])->save();

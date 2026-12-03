@@ -18,7 +18,6 @@ return new class extends Migration
             $table->string('last_name');
             $table->string('email');
             $table->string('phone')->nullable();
-            $table->json('answers')->nullable();
             $table->string('resume_path')->nullable();
             $table->string('resume_name')->nullable();
             // The plain portal token is kept encrypted so the link can be re-sent;

@@ -31,10 +31,11 @@ class MessageTemplateController extends Controller
     public function destroy(MessageTemplate $template): JsonResponse
     {
         $usedBy = HiringAutomation::query()
-            ->get(['id', 'name', 'actions'])
-            ->filter(fn (HiringAutomation $automation) => collect($automation->actions)
-                ->contains(fn (array $action) => ($action['type'] ?? null) === 'send_email'
-                    && (int) ($action['message_template_id'] ?? 0) === $template->id));
+            ->withoutEagerLoads()
+            ->whereHas('actionRows', fn ($actions) => $actions
+                ->where('type', 'send_email')
+                ->where('message_template_id', $template->id))
+            ->get(['id', 'name']);
 
         if ($usedBy->isNotEmpty()) {
             return response()->json([

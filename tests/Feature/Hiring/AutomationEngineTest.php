@@ -18,6 +18,7 @@ use App\Services\Hiring\AutomationEngine;
 use Database\Seeders\HiringWorkflowSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Queue;
 use Tests\Concerns\MakesHiringFixtures;
@@ -268,13 +269,17 @@ class AutomationEngineTest extends TestCase
 
     public function test_send_documents_calls_the_document_service(): void
     {
+        $ids = collect(['A', 'B'])->map(fn (string $name) => DB::table('document_templates')->insertGetId([
+            'name' => $name, 'body' => 'x', 'created_at' => now(), 'updated_at' => now(),
+        ]))->all();
+
         $this->mock(ApplicantDocumentService::class)
             ->shouldReceive('send')
             ->once()
-            ->withArgs(fn (Applicant $applicant, array $ids) => $ids === [3, 4])
+            ->withArgs(fn (Applicant $applicant, array $sent) => $sent === $ids)
             ->andReturn(new Collection);
 
-        $this->automation($this->stage(StageType::Collect), 'entered_stage', [['type' => 'send_documents', 'document_template_ids' => [3, 4]]]);
+        $this->automation($this->stage(StageType::Collect), 'entered_stage', [['type' => 'send_documents', 'document_template_ids' => $ids]]);
 
         $this->fire($this->applicant(), 'entered_stage');
 
@@ -283,10 +288,14 @@ class AutomationEngineTest extends TestCase
 
     public function test_a_missing_template_is_recorded_as_failed_and_the_other_actions_still_run(): void
     {
+        $gone = $this->template('Gone');
         $this->automation($this->stage(StageType::Collect), 'entered_stage', [
-            ['type' => 'send_email', 'message_template_id' => 9999],
+            ['type' => 'send_email', 'message_template_id' => $gone->id],
             ['type' => 'notify_roles', 'roles' => ['Hiring Manager'], 'title' => 'Hello', 'body' => ''],
         ]);
+
+        // Deleting the template empties the action's reference.
+        $gone->delete();
 
         $applicant = $this->applicant();
         $this->fire($applicant, 'entered_stage');

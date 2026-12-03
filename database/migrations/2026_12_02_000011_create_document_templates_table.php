@@ -13,7 +13,6 @@ return new class extends Migration
             $table->string('name');
             // Sanitized HTML; fill fields appear as [[field:key]].
             $table->longText('body');
-            $table->json('fields');
             $table->timestamps();
         });
     }

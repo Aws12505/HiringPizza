@@ -32,8 +32,9 @@ class HiringWorkflowService
                 ->orderBy('name')->orderBy('id')
                 ->get(['id', 'name', 'subject', 'body']),
             'document_templates' => DocumentTemplate::query()
+                ->with('fieldRows')
                 ->orderBy('name')->orderBy('id')
-                ->get(['id', 'name', 'body', 'fields']),
+                ->get(['id', 'name', 'body']),
             'positions' => Position::query()
                 ->orderBy('label')->orderBy('id')
                 ->get(['id', 'label']),

@@ -343,7 +343,7 @@ class PublicApplyService
         // By event id, not by time: several events can share one second.
         $enteredEventId = (int) $applicant->events()
             ->where('type', 'stage_changed')
-            ->where('data->to_stage_id', $applicant->stage->id)
+            ->where('to_stage_id', $applicant->stage->id)
             ->max('id');
 
         return ! $applicant->events()

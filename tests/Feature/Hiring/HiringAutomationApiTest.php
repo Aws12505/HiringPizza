@@ -174,7 +174,7 @@ class HiringAutomationApiTest extends TestCase
         $template = $this->email();
         $user = User::query()->create(['id' => 51, 'name' => 'Pat', 'email' => 'pat@example.com']);
         $documentTemplateId = DB::table('document_templates')->insertGetId([
-            'name' => 'W-4', 'body' => '<p>x</p>', 'fields' => '[]', 'created_at' => now(), 'updated_at' => now(),
+            'name' => 'W-4', 'body' => '<p>x</p>', 'created_at' => now(), 'updated_at' => now(),
         ]);
         $interview = $this->workflow->stages()->where('type', StageType::Interview->value)->firstOrFail();
 
