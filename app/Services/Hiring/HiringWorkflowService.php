@@ -9,6 +9,7 @@ use App\Models\HiringWorkflow;
 use App\Models\HiringWorkflowStage;
 use App\Models\MessageTemplate;
 use App\Models\Position;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -32,10 +33,14 @@ class HiringWorkflowService
                 ->get(['id', 'name', 'subject', 'body']),
             'document_templates' => DocumentTemplate::query()
                 ->orderBy('name')->orderBy('id')
-                ->get(['id', 'name', 'fields']),
+                ->get(['id', 'name', 'body', 'fields']),
             'positions' => Position::query()
                 ->orderBy('label')->orderBy('id')
                 ->get(['id', 'label']),
+            // Who an applicant can be given to (owner); names only.
+            'users' => User::query()
+                ->orderBy('name')->orderBy('id')
+                ->get(['id', 'name']),
         ];
     }
 

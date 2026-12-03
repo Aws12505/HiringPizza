@@ -391,6 +391,28 @@ class ApplicantApiTest extends TestCase
         $this->getJson($this->url('/'.$missingFile->id.'/resume'), $this->headers())->assertNotFound();
     }
 
+    public function test_answer_files_download_from_the_applicant_folder_only(): void
+    {
+        Storage::fake('local');
+        [, $opening] = $this->opening();
+        $applicant = $this->makeApplicant($opening);
+        $applicant->forceFill(['answers' => [
+            'permit' => ['path' => 'applicant-files/'.$applicant->id.'/permit.pdf', 'name' => 'Work permit.pdf'],
+            'sneaky' => ['path' => 'resumes/other.pdf', 'name' => 'other.pdf'],
+            'age_18' => 'yes',
+        ]])->save();
+        Storage::disk('local')->put('applicant-files/'.$applicant->id.'/permit.pdf', 'PERMIT');
+        Storage::disk('local')->put('resumes/other.pdf', 'OTHER');
+
+        $response = $this->get($this->url('/'.$applicant->id.'/answers/permit/file'), $this->headers());
+        $response->assertOk()->assertDownload('Work permit.pdf');
+        $this->assertSame('PERMIT', $response->streamedContent());
+
+        $this->getJson($this->url('/'.$applicant->id.'/answers/sneaky/file'), $this->headers())->assertNotFound();
+        $this->getJson($this->url('/'.$applicant->id.'/answers/age_18/file'), $this->headers())->assertNotFound();
+        $this->getJson($this->url('/'.$applicant->id.'/answers/missing/file'), $this->headers())->assertNotFound();
+    }
+
     public function test_an_applicant_of_another_store_is_not_found(): void
     {
         Storage::fake('local');

@@ -223,6 +223,10 @@ Route::prefix('v1')->middleware(['throttle:api', 'auth.token.store'])->group(fun
                 ->whereNumber('applicant')->name('api.v1.stores.applicants.owner');
             Route::get('applicants/{applicant}/resume', [ApplicantController::class, 'resume'])
                 ->whereNumber('applicant')->name('api.v1.stores.applicants.resume');
+            // Answer keys are question keys, e.g. "work_permit".
+            Route::get('applicants/{applicant}/answers/{key}/file', [ApplicantController::class, 'answerFile'])
+                ->whereNumber('applicant')->where('key', '[A-Za-z0-9_]+')
+                ->name('api.v1.stores.applicants.answers.file');
 
             // Applicant email
             Route::post('applicants/{applicant}/email', [ApplicantMessageController::class, 'send'])

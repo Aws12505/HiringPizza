@@ -108,6 +108,27 @@ class ApplicantController extends Controller
         return $disk->download($applicant->resume_path, $applicant->resume_name ?: basename($applicant->resume_path));
     }
 
+    /**
+     * A file the applicant uploaded as an answer (stored as {path, name} on the
+     * private disk, under the applicant's own folder).
+     */
+    public function answerFile(string $storeNumber, Applicant $applicant, string $key): Response|JsonResponse
+    {
+        if (! $this->belongsToStore($storeNumber, $applicant)) {
+            return $this->notFound();
+        }
+
+        $file = ($applicant->answers ?? [])[$key] ?? null;
+        $path = is_array($file) ? ($file['path'] ?? null) : null;
+        $disk = Storage::disk('local');
+
+        if (! is_string($path) || ! str_starts_with($path, 'applicant-files/'.$applicant->id.'/') || ! $disk->exists($path)) {
+            return $this->notFound();
+        }
+
+        return $disk->download($path, $file['name'] ?? basename($path));
+    }
+
     private function belongsToStore(string $storeNumber, Applicant $applicant): bool
     {
         $store = $this->queries->resolveStoreByNumber($storeNumber);

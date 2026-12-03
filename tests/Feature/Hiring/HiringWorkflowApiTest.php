@@ -63,7 +63,7 @@ class HiringWorkflowApiTest extends TestCase
         $response = $this->getJson('/api/v1/hiring-setup', $this->headers())->assertOk();
 
         $data = $response->json('data');
-        $this->assertSame(['workflows', 'message_templates', 'document_templates', 'positions'], array_keys($data));
+        $this->assertSame(['workflows', 'message_templates', 'document_templates', 'positions', 'users'], array_keys($data));
 
         $this->assertCount(1, $data['workflows']);
         $row = $data['workflows'][0];
@@ -80,7 +80,8 @@ class HiringWorkflowApiTest extends TestCase
         $this->assertSame([['id' => $message->id, 'name' => 'Welcome', 'subject' => 'Hi', 'body' => '<p>Hello {{first_name}}</p>']], $data['message_templates']);
         $this->assertSame('W-4', $data['document_templates'][0]['name']);
         $this->assertSame('sig', $data['document_templates'][0]['fields'][0]['key']);
-        $this->assertSame(['id', 'name', 'fields'], array_keys($data['document_templates'][0]));
+        $this->assertSame(['id', 'name', 'body', 'fields'], array_keys($data['document_templates'][0]));
+        $this->assertSame('<p>[[field:sig]]</p>', $data['document_templates'][0]['body']);
         $this->assertSame(['Cook', 'Driver'], array_column($data['positions'], 'label'));
         $this->assertSame(['id', 'label'], array_keys($data['positions'][0]));
         $this->assertNotNull($stage);
