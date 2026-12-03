@@ -18,6 +18,7 @@ use App\Services\Hiring\AutomationEngine;
 use Database\Seeders\HiringWorkflowSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Queue;
 use Tests\Concerns\MakesHiringFixtures;
 use Tests\TestCase;
@@ -315,6 +316,29 @@ class AutomationEngineTest extends TestCase
         $run = HiringAutomationRun::query()->sole();
         $this->assertSame('failed', $run->result);
         $this->assertStringContainsString('mail is down', $run->error);
+    }
+
+    public function test_a_due_run_that_throws_before_executing_is_marked_failed_and_reported(): void
+    {
+        Exceptions::fake();
+        $template = $this->template();
+        $this->automation($this->stage(StageType::Collect), 'entered_stage', [['type' => 'send_email', 'message_template_id' => $template->id]], ['delay_minutes' => 30]);
+
+        $applicant = $this->applicant();
+        $this->fire($applicant, 'entered_stage');
+        $run = HiringAutomationRun::query()->sole();
+
+        // Something breaks after the run was taken but before its actions start.
+        HiringAutomation::retrieved(fn () => throw new \RuntimeException('database went away'));
+
+        $this->assertSame('failed', app(AutomationEngine::class)->runDue($run));
+
+        $run->refresh();
+        $this->assertNotNull($run->ran_at);
+        $this->assertSame('failed', $run->result);
+        $this->assertStringContainsString('database went away', $run->error);
+        Exceptions::assertReported(fn (\RuntimeException $e) => $e->getMessage() === 'database went away');
+        $this->assertSame(0, $this->outbox('notifications.v1.email.send')->count());
     }
 
     public function test_a_delayed_automation_queues_one_run_and_does_nothing_yet(): void

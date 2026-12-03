@@ -3,18 +3,24 @@
 namespace Tests\Feature\Hiring;
 
 use App\Enums\ApplicantStatus;
+use App\Enums\BookingStatus;
 use App\Enums\StageType;
 use App\Jobs\PublishOutboxEventJob;
 use App\Models\Applicant;
 use App\Models\ApplicantEvent;
+use App\Models\AuditLog;
 use App\Models\DocumentTemplate;
 use App\Models\Employee;
 use App\Models\HiringOutboxEvent;
 use App\Models\HiringWorkflow;
+use App\Models\InterviewBooking;
+use App\Models\InterviewSlot;
 use App\Services\Hiring\ApplicantDocumentService;
+use App\Services\Hiring\ApplicantHireService;
 use App\Services\Hiring\AutomationEngine;
 use App\Services\Hiring\DocumentSigningService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\FakesAuthServer;
@@ -170,6 +176,86 @@ class ApplicantHireTest extends TestCase
         $this->postJson($this->url(), $this->payload(['ssn' => '234-56-7890']), $this->headers())->assertStatus(409);
 
         $this->assertSame(1, Employee::query()->count());
+    }
+
+    public function test_the_hire_transaction_refuses_an_applicant_hired_since_it_was_checked(): void
+    {
+        $stale = $this->applicant;
+
+        $this->postJson($this->url(), $this->payload(['ssn' => '234-56-7890']), $this->headers())->assertCreated();
+
+        // A second request that already passed the unlocked check on the same applicant.
+        try {
+            app(ApplicantHireService::class)->hire($stale, $this->payload(['ssn' => '345-67-8901']));
+            $this->fail('A second hire went through.');
+        } catch (HttpResponseException $e) {
+            $this->assertSame(409, $e->getResponse()->getStatusCode());
+            $this->assertSame('The applicant is already hired.', $e->getResponse()->getData(true)['message']);
+        }
+
+        $this->assertSame(1, Employee::query()->count());
+    }
+
+    public function test_the_hire_transaction_refuses_an_applicant_that_is_no_longer_active(): void
+    {
+        $stale = $this->applicant;
+        $this->applicant->newQuery()->whereKey($stale->id)->update(['status' => ApplicantStatus::Withdrawn->value]);
+
+        try {
+            app(ApplicantHireService::class)->hire($stale, $this->payload(['ssn' => '345-67-8901']));
+            $this->fail('A withdrawn applicant was hired.');
+        } catch (HttpResponseException $e) {
+            $this->assertSame(409, $e->getResponse()->getStatusCode());
+            $this->assertSame('The applicant is not active.', $e->getResponse()->getData(true)['message']);
+        }
+
+        $this->assertSame(0, Employee::query()->count());
+    }
+
+    public function test_no_audit_row_keeps_the_full_ssn(): void
+    {
+        $this->signSsnDocument();
+
+        $this->postJson($this->url(), $this->payload(), $this->headers())->assertCreated();
+
+        $audit = AuditLog::query()->where('action', 'create')->sole();
+        $this->assertSame('***-**-6789', $audit->action_details['payload']['ssn']);
+        // Everything else stays in the audit payload.
+        $this->assertSame('Ava', $audit->action_details['payload']['first_name']);
+        $this->assertSame('employee.create', $audit->action_details['workflow']);
+
+        foreach (AuditLog::query()->get() as $row) {
+            $this->assertStringNotContainsString('123-45-6789', json_encode($row->action_details));
+            $this->assertStringNotContainsString('123456789', json_encode($row->action_details));
+        }
+    }
+
+    public function test_hiring_cancels_the_applicants_future_interview_bookings(): void
+    {
+        $this->signSsnDocument();
+        $future = $this->book('+2 days');
+        $past = $this->book('-2 days');
+
+        $this->postJson($this->url(), $this->payload(), $this->headers())->assertCreated();
+
+        $this->assertSame(BookingStatus::Cancelled, $future->fresh()->status);
+        $this->assertSame(BookingStatus::Booked, $past->fresh()->status);
+
+        $cancelled = ApplicantEvent::query()->where('type', 'interview_cancelled')->sole();
+        $this->assertSame('hired', $cancelled->data['reason']);
+        $this->assertSame($future->id, $cancelled->data['booking_id']);
+    }
+
+    private function book(string $when): InterviewBooking
+    {
+        $slot = InterviewSlot::query()->create([
+            'store_id' => $this->applicant->opening->store_id,
+            'starts_at' => now()->modify($when),
+            'ends_at' => now()->modify($when)->addMinutes(30),
+            'capacity' => 1,
+        ]);
+
+        return InterviewBooking::query()->create(['interview_slot_id' => $slot->id, 'applicant_id' => $this->applicant->id, 'status' => BookingStatus::Booked]);
     }
 
     public function test_only_active_applicants_can_be_hired(): void

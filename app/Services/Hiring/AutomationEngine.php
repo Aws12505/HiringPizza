@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Services\HiringEvents\HiringEventFactory;
 use App\Services\HiringEvents\HiringOutboxService;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -97,6 +98,8 @@ class AutomationEngine
      */
     public function runDue(HiringAutomationRun $run): string
     {
+        $claimedRun = false;
+
         try {
             $claimed = HiringAutomationRun::query()
                 ->whereKey($run->id)
@@ -106,6 +109,8 @@ class AutomationEngine
             if ($claimed === 0) {
                 return 'skipped';
             }
+
+            $claimedRun = true;
 
             $run->refresh();
             $automation = $run->automation()->first();
@@ -130,6 +135,19 @@ class AutomationEngine
             }
         } catch (Throwable $e) {
             report($e);
+
+            // The run was taken (ran_at set) before anything ran: do not leave
+            // it without a result.
+            if ($claimedRun) {
+                try {
+                    HiringAutomationRun::query()->whereKey($run->id)->update([
+                        'result' => 'failed',
+                        'error' => Str::limit($e->getMessage(), 1000, ''),
+                    ]);
+                } catch (Throwable $inner) {
+                    report($inner);
+                }
+            }
 
             return 'failed';
         }

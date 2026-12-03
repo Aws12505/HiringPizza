@@ -2,7 +2,9 @@
 
 namespace Tests\Feature\Hiring;
 
+use App\Enums\ApplicantStatus;
 use App\Enums\BookingStatus;
+use App\Models\HiringOutboxEvent;
 use App\Models\InterviewBooking;
 use App\Models\InterviewSlot;
 use App\Models\Store;
@@ -141,6 +143,37 @@ class InterviewSlotApiTest extends TestCase
         $this->assertSame('Ask for Dana', $response->json('data.0.notes'));
     }
 
+    public function test_a_single_slot_without_an_offset_is_read_in_the_hiring_timezone(): void
+    {
+        // 09:00 in New York is 14:00 UTC in December: the same as a series would give.
+        $naive = $this->postJson($this->url(), [
+            'starts_at' => '2026-12-10 09:00:00',
+            'ends_at' => '2026-12-10T09:45:00',
+        ], $this->headers())->assertCreated();
+        $this->assertSame('2026-12-10T14:00:00Z', $naive->json('data.0.starts_at'));
+        $this->assertSame('2026-12-10T14:45:00Z', $naive->json('data.0.ends_at'));
+
+        // A value with an offset or Z keeps it.
+        $zulu = $this->postJson($this->url(), [
+            'starts_at' => '2026-12-10T09:00:00Z',
+            'ends_at' => '2026-12-10T09:45:00Z',
+        ], $this->headers())->assertCreated();
+        $this->assertSame('2026-12-10T09:00:00Z', $zulu->json('data.0.starts_at'));
+
+        $offset = $this->postJson($this->url(), [
+            'starts_at' => '2026-12-10T09:00:00+02:00',
+            'ends_at' => '2026-12-10T09:45:00+02:00',
+        ], $this->headers())->assertCreated();
+        $this->assertSame('2026-12-10T07:00:00Z', $offset->json('data.0.starts_at'));
+
+        // Updating reads the same way.
+        $slot = $this->slot();
+        $this->putJson($this->url('/'.$slot->id), [
+            'starts_at' => '2026-12-12 15:00',
+            'ends_at' => '2026-12-12 16:00',
+        ], $this->headers())->assertOk()->assertJsonPath('data.starts_at', '2026-12-12T20:00:00Z');
+    }
+
     public function test_single_slot_validation(): void
     {
         $this->postJson($this->url(), ['starts_at' => '2026-12-01T09:00:00Z', 'ends_at' => '2026-12-01T10:00:00Z'], $this->headers())
@@ -237,6 +270,40 @@ class InterviewSlotApiTest extends TestCase
 
         $this->putJson($this->url('/'.$slot->id), ['ends_at' => '2026-12-12T14:00:00Z'], $this->headers())
             ->assertStatus(422)->assertJsonValidationErrors('ends_at');
+    }
+
+    public function test_moving_a_booked_slot_resets_reminders_and_tells_the_booked_applicants(): void
+    {
+        $slot = $this->slot(['capacity' => 5, 'location' => 'Back room']);
+        $first = $this->book($slot, ['first_name' => 'Ava', 'email' => 'ava@example.com']);
+        $second = $this->book($slot, ['first_name' => 'Ben', 'email' => 'ben@example.com']);
+        $cancelled = $this->book($slot, ['email' => 'cancelled@example.com'], BookingStatus::Cancelled);
+        $withdrawn = $this->book($slot, ['email' => 'withdrawn@example.com', 'status' => ApplicantStatus::Withdrawn]);
+        InterviewBooking::query()->update(['reminder_sent_at' => now()]);
+
+        // Closer than the notice an applicant would need: staff may still move it.
+        $this->putJson($this->url('/'.$slot->id), ['starts_at' => now()->addMinutes(30)->toIso8601String()], $this->headers())->assertOk();
+
+        $this->assertNull($first->fresh()->reminder_sent_at);
+        $this->assertNull($second->fresh()->reminder_sent_at);
+        $this->assertNotNull($cancelled->fresh()->reminder_sent_at);
+
+        $mails = HiringOutboxEvent::query()->where('subject', 'notifications.v1.email.send')->get()->map(fn ($row) => $row->payload['data']);
+        $this->assertEqualsCanonicalizing(['ava@example.com', 'ben@example.com'], $mails->map(fn ($mail) => $mail['users'][0]['email'])->all());
+
+        $ava = $mails->first(fn ($mail) => $mail['users'][0]['email'] === 'ava@example.com');
+        $this->assertSame('Your interview time changed', $ava['subject']);
+        $html = $ava['users'][0]['data']['body_html'];
+        $this->assertStringContainsString('Hi Ava', $html);
+        $this->assertStringContainsString('Wednesday, December 2, 2026 at 7:30 AM EST', $html);
+        $this->assertStringContainsString('Back room', $html);
+        $this->assertStringContainsString('https://portal.test/applicant/', $html);
+
+        // Changing something else neither emails nor resets anything.
+        InterviewBooking::query()->update(['reminder_sent_at' => now()]);
+        $this->putJson($this->url('/'.$slot->id), ['location' => 'Patio'], $this->headers())->assertOk();
+        $this->assertSame(2, HiringOutboxEvent::query()->where('subject', 'notifications.v1.email.send')->count());
+        $this->assertNotNull($first->fresh()->reminder_sent_at);
     }
 
     public function test_capacity_cannot_drop_below_active_bookings(): void

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Hiring;
 
+use App\Enums\ApplicantStatus;
 use App\Enums\DocumentStatus;
 use App\Models\Applicant;
 use App\Models\ApplicantDocument;
@@ -197,6 +198,27 @@ class PublicDocumentTest extends TestCase
 
         $this->submit($first, ['ack' => '1'])->assertOk();
         $this->submit($second, ['ack' => '1'])->assertOk();
+    }
+
+    public function test_a_closed_application_cannot_open_or_sign_documents(): void
+    {
+        $document = $this->fullDocument();
+        $url = $this->url($document);
+
+        foreach ([ApplicantStatus::Withdrawn, ApplicantStatus::Rejected, ApplicantStatus::Hired] as $status) {
+            $this->applicant->forceFill(['status' => $status])->save();
+
+            $this->getJson($url)->assertStatus(409)->assertExactJson(['message' => 'This application is closed.']);
+            $this->postJson($url, ['values' => $this->validValues()])->assertStatus(409)->assertExactJson(['message' => 'This application is closed.']);
+        }
+
+        $fresh = $document->fresh();
+        $this->assertSame(DocumentStatus::Sent, $fresh->status);
+        $this->assertNull($fresh->viewed_at);
+        $this->assertNull($fresh->values);
+
+        // An unknown document is still a 404, whatever the status.
+        $this->getJson('/api/v1/public/applicant/'.$this->applicant->portal_token.'/documents/9999')->assertNotFound();
     }
 
     public function test_a_completed_document_cannot_be_submitted_again(): void

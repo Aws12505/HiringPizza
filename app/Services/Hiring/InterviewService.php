@@ -115,7 +115,7 @@ class InterviewService
 
         $windows = isset($data['dates'])
             ? $this->seriesWindows($data)
-            : [[Carbon::parse($data['starts_at'])->utc(), Carbon::parse($data['ends_at'])->utc()]];
+            : [[$this->parseSlotTime($data['starts_at']), $this->parseSlotTime($data['ends_at'])]];
 
         $now = now();
         foreach ($windows as [$start]) {
@@ -138,7 +138,10 @@ class InterviewService
 
     public function updateSlot(Store $store, InterviewSlot $slot, array $data): InterviewSlot
     {
-        return DB::transaction(function () use ($store, $slot, $data) {
+        /** @var array<int, Applicant> $moved applicants to tell about the new time */
+        $moved = [];
+
+        $slot = DB::transaction(function () use ($store, $slot, $data, &$moved) {
             $slot = InterviewSlot::query()->lockForUpdate()->findOrFail($slot->id);
 
             if (array_key_exists('job_opening_id', $data)) {
@@ -158,8 +161,8 @@ class InterviewService
                 }
             }
 
-            $starts = isset($data['starts_at']) ? Carbon::parse($data['starts_at'])->utc() : $slot->starts_at;
-            $ends = isset($data['ends_at']) ? Carbon::parse($data['ends_at'])->utc() : $slot->ends_at;
+            $starts = isset($data['starts_at']) ? $this->parseSlotTime($data['starts_at']) : $slot->starts_at;
+            $ends = isset($data['ends_at']) ? $this->parseSlotTime($data['ends_at']) : $slot->ends_at;
 
             if ($ends->lte($starts)) {
                 throw ValidationException::withMessages(['ends_at' => 'The end must be after the start.']);
@@ -171,6 +174,12 @@ class InterviewService
                 ]);
             }
 
+            $startChanged = ! $starts->equalTo($slot->starts_at);
+
+            if ($startChanged && $starts->lte(now())) {
+                throw ValidationException::withMessages(['starts_at' => 'Slots must start in the future.']);
+            }
+
             $slot->fill(array_intersect_key($data, array_flip([
                 'location', 'capacity', 'job_opening_id', 'interviewer_user_id', 'notes',
             ])));
@@ -178,8 +187,26 @@ class InterviewService
             $slot->ends_at = $ends;
             $slot->save();
 
+            if ($startChanged) {
+                $booked = $slot->bookings()->where('status', BookingStatus::Booked->value)->with('applicant')->get();
+
+                // The reminder was for the old time: it is due again for the new one.
+                $slot->bookings()->whereKey($booked->modelKeys())->update(['reminder_sent_at' => null]);
+
+                $moved = $booked->map->applicant
+                    ->filter(fn (?Applicant $applicant) => $applicant?->status === ApplicantStatus::Active)
+                    ->values()
+                    ->all();
+            }
+
             return $slot;
         });
+
+        foreach ($moved as $applicant) {
+            $this->tellTimeChanged($applicant, $slot);
+        }
+
+        return $slot;
     }
 
     public function deleteSlot(InterviewSlot $slot): void
@@ -257,17 +284,23 @@ class InterviewService
 
     /**
      * Books the applicant into the slot. Moving to another slot cancels the
-     * earlier future booking (a reschedule).
+     * earlier future booking (a reschedule). Staff may book in any stage; the
+     * portal passes `$interviewStageOnly` and is held to an interview stage.
      */
-    public function book(Applicant $applicant, InterviewSlot $slot, string $actor, ?int $userId = null): InterviewBooking
+    public function book(Applicant $applicant, InterviewSlot $slot, string $actor, ?int $userId = null, bool $interviewStageOnly = false): InterviewBooking
     {
-        $booking = DB::transaction(function () use ($applicant, $slot, $actor, $userId) {
+        $booking = DB::transaction(function () use ($applicant, $slot, $actor, $userId, $interviewStageOnly) {
             // Lock the slot so two bookings cannot both take the last place.
             $slot = InterviewSlot::query()->lockForUpdate()->findOrFail($slot->id);
             $applicant = Applicant::query()->lockForUpdate()->with('opening')->findOrFail($applicant->id);
 
             if ($applicant->status !== ApplicantStatus::Active) {
                 self::conflict('This application is no longer active.');
+            }
+
+            // The caller checked the stage before the lock: it may have moved since.
+            if ($interviewStageOnly) {
+                $this->assertCanSchedule($applicant);
             }
 
             if ((int) $slot->store_id !== (int) $applicant->opening->store_id
@@ -328,6 +361,31 @@ class InterviewService
         app(AutomationEngine::class)->fire($booking->applicant, 'interview_booked');
 
         return $booking;
+    }
+
+    /**
+     * Cancels the applicant's future booked interviews (the applicant was
+     * rejected, hired or withdrew), which frees the places. Past ones stay.
+     */
+    public function cancelFutureBookings(Applicant $applicant, string $reason, string $actor = 'system', ?int $userId = null): void
+    {
+        $bookings = $applicant->bookings()
+            ->where('status', BookingStatus::Booked->value)
+            ->whereHas('slot', fn ($q) => $q->where('starts_at', '>', now()))
+            ->with('slot')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($bookings as $booking) {
+            $booking->update(['status' => BookingStatus::Cancelled]);
+
+            ApplicantTimeline::record($applicant, 'interview_cancelled', [
+                'booking_id' => $booking->id,
+                'slot_id' => $booking->interview_slot_id,
+                'starts_at' => $booking->slot->starts_at->toIso8601ZuluString(),
+                'reason' => $reason,
+            ], $actor, $userId);
+        }
     }
 
     /**
@@ -469,6 +527,46 @@ class InterviewService
     }
 
     // ------------------------------------------------------------------
+
+    /**
+     * A slot time as UTC. A value with an explicit offset (or Z) keeps it; one
+     * without is wall-clock time in the hiring time zone, like a series.
+     */
+    private function parseSlotTime(string $value): Carbon
+    {
+        if (preg_match('/(?:Z|[+-]\d{2}:?\d{2})$/i', trim($value))) {
+            return Carbon::parse($value)->utc();
+        }
+
+        return Carbon::parse($value, self::timezone())->utc();
+    }
+
+    /**
+     * Emails an applicant the new time of their interview. A failed email never
+     * undoes the change.
+     */
+    private function tellTimeChanged(Applicant $applicant, InterviewSlot $slot): void
+    {
+        try {
+            $applicant->loadMissing('opening.store');
+            $starts = $slot->starts_at->copy()->timezone(self::timezone());
+
+            $html = '<p>Hi {{first_name}},</p>'
+                .'<p>Your interview'
+                .($applicant->opening ? ' for <strong>'.e($applicant->opening->title).'</strong>' : '')
+                .' moved to <strong>'.e($starts->format('l, F j, Y \a\t g:i A T')).'</strong>.</p>';
+
+            if ($slot->location) {
+                $html .= '<p>Location: '.e($slot->location).'</p>';
+            }
+
+            $html .= '<p>Can\'t make the new time? <a href="{{portal_link}}">Pick another time</a>.</p>';
+
+            app(ApplicantMailer::class)->sendRaw($applicant, 'Your interview time changed', $html);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
 
     private function activeBookings(InterviewSlot $slot): int
     {

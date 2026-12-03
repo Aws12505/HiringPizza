@@ -41,7 +41,7 @@ class PublicInterviewController extends Controller
         $this->service->assertCanSchedule($applicant);
 
         $slot = InterviewSlot::query()->findOrFail($request->validated('interview_slot_id'));
-        $booking = $this->service->book($applicant, $slot, 'applicant');
+        $booking = $this->service->book($applicant, $slot, 'applicant', null, true);
 
         return response()->json(['data' => $this->booking($booking)], 201);
     }

@@ -8,11 +8,14 @@ use App\Enums\DocumentStatus;
 use App\Enums\StageType;
 use App\Models\Applicant;
 use App\Models\ApplicantDocument;
+use App\Models\ApplicantEvent;
 use App\Models\HiringOutboxEvent;
 use App\Models\HiringWorkflow;
 use App\Models\InterviewBooking;
 use App\Models\InterviewSlot;
 use App\Models\JobOpening;
+use App\Services\Hiring\ApplicantPipelineService;
+use App\Services\Hiring\ApplicantTimeline;
 use App\Services\Hiring\AutomationEngine;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -232,6 +235,75 @@ class PublicApplicantTest extends TestCase
         Storage::disk('local')->assertExists($answers['id_scan']['path']);
 
         $this->postJson($this->url($applicant, '/answers'), ['answers' => ['start' => '2026-12-21']])->assertStatus(409);
+    }
+
+    public function test_a_collect_stage_entered_in_the_same_second_is_not_already_answered(): void
+    {
+        $this->freezeTime();
+        $this->mock(AutomationEngine::class)->shouldReceive('fire');
+
+        $second = $this->stage(StageType::Review);
+        $second->update(['type' => StageType::Collect, 'settings' => ['questions' => [
+            ['key' => 'start', 'label' => 'Start date', 'type' => 'date', 'required' => true, 'options' => [], 'help' => null],
+        ]]]);
+
+        // Answered the first stage, then an automation moved the applicant on at once.
+        $applicant = $this->makeApplicant($this->opening, ['answers' => ['age_18' => 'yes']]);
+        ApplicantTimeline::record($applicant, 'answers_submitted', ['stage_id' => $applicant->hiring_workflow_stage_id], 'applicant');
+        app(ApplicantPipelineService::class)->moveTo($applicant, $second, 'system');
+
+        $this->assertSame('answer_questions', $this->nextStep($applicant));
+
+        $this->postJson($this->url($applicant, '/answers'), ['answers' => ['start' => '2026-12-20']])->assertOk();
+        $this->assertSame('waiting', $this->nextStep($applicant));
+    }
+
+    public function test_portal_answers_fire_the_trigger_only_on_the_stage_they_were_given_on(): void
+    {
+        $applicant = $this->makeApplicant($this->opening);
+        $screen = $this->stage(StageType::Review);
+
+        // The applicant is moved on while their answers are being saved.
+        ApplicantEvent::created(function (ApplicantEvent $event) use ($screen) {
+            if ($event->type === 'answers_submitted') {
+                Applicant::query()->whereKey($event->applicant_id)->update(['hiring_workflow_stage_id' => $screen->id]);
+            }
+        });
+        $this->mock(AutomationEngine::class)->shouldReceive('fire')->never();
+
+        $this->postJson($this->url($applicant, '/answers'), ['answers' => ['age_18' => 'yes', 'availability' => 'open']])->assertOk();
+
+        $this->assertSame(['age_18' => 'yes', 'availability' => 'open'], $applicant->fresh()->answers);
+    }
+
+    public function test_portal_answers_take_files_only_for_file_questions(): void
+    {
+        $applicant = $this->makeApplicant($this->opening);
+
+        $this->post($this->url($applicant, '/answers'), [
+            'answers' => ['age_18' => 'no', 'availability' => 'open'],
+            'answers_files' => ['age_18' => UploadedFile::fake()->create('yes.png', 10, 'image/png')],
+        ], ['Accept' => 'application/json'])->assertStatus(422)->assertJsonValidationErrors('answers_files');
+
+        $this->assertNull($applicant->fresh()->answers);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_withdraw_cancels_future_interview_bookings_and_keeps_past_ones(): void
+    {
+        $applicant = $this->applicantAt(StageType::Interview);
+        $future = InterviewBooking::query()->create(['interview_slot_id' => $this->slot('+2 days')->id, 'applicant_id' => $applicant->id, 'status' => BookingStatus::Booked]);
+        $past = InterviewBooking::query()->create(['interview_slot_id' => $this->slot('-2 days')->id, 'applicant_id' => $applicant->id, 'status' => BookingStatus::Booked]);
+
+        $this->postJson($this->url($applicant, '/withdraw'))->assertOk();
+
+        $this->assertSame(BookingStatus::Cancelled, $future->fresh()->status);
+        $this->assertSame(BookingStatus::Booked, $past->fresh()->status);
+
+        $cancelled = $applicant->events()->where('type', 'interview_cancelled')->sole();
+        $this->assertSame('withdrawn', $cancelled->data['reason']);
+        $this->assertSame($future->id, $cancelled->data['booking_id']);
+        $this->assertSame('applicant', $cancelled->actor);
     }
 
     public function test_withdraw_marks_the_applicant_and_notifies_staff(): void

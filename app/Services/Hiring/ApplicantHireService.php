@@ -2,11 +2,13 @@
 
 namespace App\Services\Hiring;
 
+use App\Enums\ApplicantStatus;
 use App\Jobs\PublishOutboxEventJob;
 use App\Models\Applicant;
 use App\Services\EmployeeWorkflowService;
 use App\Services\HiringEvents\HiringEventFactory;
 use App\Services\HiringEvents\HiringOutboxService;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -31,6 +33,18 @@ class ApplicantHireService
         $userId = Auth::id();
 
         return DB::transaction(function () use ($applicant, $data, $request, $store, $hired, $userId) {
+            // The request checked this without a lock: two hires at once would
+            // both pass it. Re-check on the locked row.
+            $applicant = Applicant::query()->lockForUpdate()->findOrFail($applicant->id);
+
+            if ($applicant->employee_id !== null || $applicant->status === ApplicantStatus::Hired) {
+                throw new HttpResponseException(response()->json(['message' => 'The applicant is already hired.'], 409));
+            }
+
+            if ($applicant->status !== ApplicantStatus::Active) {
+                throw new HttpResponseException(response()->json(['message' => 'The applicant is not active.'], 409));
+            }
+
             $employee = app(EmployeeWorkflowService::class)->create($store, $data, $request);
 
             $applicant->forceFill(['employee_id' => $employee->id])->save();

@@ -99,6 +99,7 @@ class ApplicantQueryService
             ->orderBy('id')->get();
 
         return array_merge($applicant->attributesToArray(), [
+            'answers' => $this->answers($applicant),
             'has_resume' => $applicant->resume_path !== null,
             'days_in_stage' => $this->daysInStage($applicant),
             'opening' => [
@@ -207,6 +208,7 @@ class ApplicantQueryService
     private function row(Applicant $applicant, ?Carbon $nextBooking): array
     {
         return array_merge($applicant->attributesToArray(), [
+            'answers' => $this->answers($applicant),
             'opening_title' => $applicant->opening?->title,
             'store_number' => $applicant->opening?->store?->store_number,
             'stage_name' => $applicant->stage?->name,
@@ -216,6 +218,26 @@ class ApplicantQueryService
             'next_booking_at' => $nextBooking?->toJSON(),
             'documents_pending_count' => (int) $applicant->documents_pending_count,
         ]);
+    }
+
+    /**
+     * The answers, with a file answer as its name only: the storage path stays
+     * private, the file is downloaded from answers/{key}/file.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function answers(Applicant $applicant): ?array
+    {
+        $answers = $applicant->answers;
+
+        if (! is_array($answers)) {
+            return null;
+        }
+
+        return array_map(
+            fn ($value) => is_array($value) && array_key_exists('path', $value) ? ['name' => $value['name'] ?? null] : $value,
+            $answers,
+        );
     }
 
     private function daysInStage(Applicant $applicant): int

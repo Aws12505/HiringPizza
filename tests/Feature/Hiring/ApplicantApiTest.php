@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Hiring;
 
+use App\Enums\BookingStatus;
 use App\Enums\StageType;
 use App\Jobs\PublishOutboxEventJob;
 use App\Models\Applicant;
@@ -323,6 +324,49 @@ class ApplicantApiTest extends TestCase
 
         // Already rejected.
         $this->postJson($url, ['reason' => 'Again'], $this->headers())->assertUnprocessable();
+    }
+
+    public function test_reject_cancels_future_interview_bookings_and_keeps_past_ones(): void
+    {
+        [, $opening] = $this->opening();
+        $applicant = $this->makeApplicant($opening);
+        $book = function (string $when) use ($opening, $applicant): InterviewBooking {
+            $slot = InterviewSlot::query()->create(['store_id' => $opening->store_id, 'starts_at' => now()->modify($when), 'ends_at' => now()->modify($when)->addHour()]);
+
+            return InterviewBooking::query()->create(['interview_slot_id' => $slot->id, 'applicant_id' => $applicant->id, 'status' => BookingStatus::Booked]);
+        };
+        $future = $book('+2 days');
+        $past = $book('-2 days');
+        $attended = $book('+3 days');
+        $attended->update(['status' => BookingStatus::Attended]);
+
+        $this->postJson($this->url('/'.$applicant->id.'/reject'), ['reason' => 'No availability'], $this->headers())->assertOk();
+
+        $this->assertSame(BookingStatus::Cancelled, $future->fresh()->status);
+        $this->assertSame(BookingStatus::Booked, $past->fresh()->status);
+        $this->assertSame(BookingStatus::Attended, $attended->fresh()->status);
+
+        $cancelled = $applicant->events()->where('type', 'interview_cancelled')->sole();
+        $this->assertSame('rejected', $cancelled->data['reason']);
+        $this->assertSame($future->id, $cancelled->data['booking_id']);
+        $this->assertSame('user', $cancelled->actor);
+    }
+
+    public function test_file_answers_come_back_as_their_name_only(): void
+    {
+        [, $opening] = $this->opening();
+        $applicant = $this->makeApplicant($opening, ['answers' => [
+            'age_18' => 'yes',
+            'permit' => ['path' => 'applicant-files/1/secret-path.pdf', 'name' => 'Work permit.pdf'],
+        ]]);
+
+        $show = $this->getJson($this->url('/'.$applicant->id), $this->headers())->assertOk();
+        $this->assertSame(['age_18' => 'yes', 'permit' => ['name' => 'Work permit.pdf']], $show->json('data.answers'));
+        $this->assertStringNotContainsString('secret-path', $show->getContent());
+
+        $index = $this->getJson($this->url(), $this->headers())->assertOk();
+        $this->assertSame(['name' => 'Work permit.pdf'], $index->json('data.0.answers.permit'));
+        $this->assertStringNotContainsString('secret-path', $index->getContent());
     }
 
     public function test_note_is_recorded_on_the_timeline(): void

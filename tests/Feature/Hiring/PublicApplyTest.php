@@ -8,8 +8,10 @@ use App\Models\Applicant;
 use App\Models\HiringOutboxEvent;
 use App\Models\JobOpening;
 use App\Services\Hiring\AutomationEngine;
+use App\Services\Hiring\PublicApplyService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\MakesHiringFixtures;
@@ -44,6 +46,17 @@ class PublicApplyTest extends TestCase
         return '/api/v1/public/openings/'.($opening ?? $this->opening)->slug.'/apply';
     }
 
+    /**
+     * A form token as the opening endpoint issues it, issued `$ageSeconds` ago.
+     */
+    private function token(?JobOpening $opening = null, int $ageSeconds = 10): string
+    {
+        return Crypt::encryptString(json_encode([
+            'slug' => ($opening ?? $this->opening)->slug,
+            'issued_at' => (float) now()->format('U.u') - $ageSeconds,
+        ]));
+    }
+
     private function body(array $overrides = []): array
     {
         $body = array_replace([
@@ -52,7 +65,7 @@ class PublicApplyTest extends TestCase
             'email' => 'sam@example.com',
             'phone' => '(555) 123-4567',
             'source' => 'qr',
-            'started_at' => (int) (microtime(true) * 1000) - 10000,
+            'form_token' => $this->token(),
             'answers' => ['age_18' => 'yes', 'availability' => 'weekends'],
         ], $overrides);
 
@@ -65,9 +78,12 @@ class PublicApplyTest extends TestCase
 
         $data = $response->json('data');
         $this->assertSame(
-            ['slug', 'title', 'store_number', 'location_label', 'description', 'pay_min', 'pay_max', 'pay_period', 'employment_type', 'shift_type', 'availability_type', 'position', 'questions'],
+            ['slug', 'title', 'store_number', 'location_label', 'description', 'pay_min', 'pay_max', 'pay_period', 'employment_type', 'shift_type', 'availability_type', 'position', 'questions', 'form_token'],
             array_keys($data),
         );
+        $issued = json_decode(Crypt::decryptString($data['form_token']), true);
+        $this->assertSame($this->opening->slug, $issued['slug']);
+        $this->assertEqualsWithDelta(now()->timestamp, $issued['issued_at'], 5);
         $this->assertSame('Crew Member', $data['title']);
         $this->assertSame('03759-00001', $data['store_number']);
         $this->assertSame(18.5, $data['pay_max']);
@@ -250,16 +266,100 @@ class PublicApplyTest extends TestCase
         $this->assertSame(0, HiringOutboxEvent::query()->count());
     }
 
-    public function test_submitting_too_fast_or_without_started_at_is_422(): void
+    public function test_submitting_too_fast_is_422_until_the_minimum_time_has_passed(): void
     {
-        $this->postJson($this->applyUrl(), $this->body(['started_at' => (int) (microtime(true) * 1000) - 1000]))
-            ->assertStatus(422)->assertJsonValidationErrors('started_at');
+        $this->freezeTime();
+        $issued = $this->getJson('/api/v1/public/openings/'.$this->opening->slug)->json('data.form_token');
+
+        $this->postJson($this->applyUrl(), $this->body(['form_token' => $issued]))
+            ->assertStatus(422)->assertJsonValidationErrors('form_token');
+        $this->assertSame(0, Applicant::query()->count());
+
+        $this->travel(PublicApplyService::MIN_FILL_SECONDS - 1)->seconds();
+        $this->postJson($this->applyUrl(), $this->body(['form_token' => $issued]))->assertStatus(422);
+
+        $this->travel(2)->seconds();
+        $this->postJson($this->applyUrl(), $this->body(['form_token' => $issued]))->assertCreated();
+    }
+
+    public function test_a_missing_garbage_or_foreign_form_token_is_422_with_a_plain_message(): void
+    {
+        $other = $this->makeOpening($this->opening->store, $this->opening->workflow);
 
         $body = $this->body();
-        unset($body['started_at']);
-        $this->postJson($this->applyUrl(), $body)->assertStatus(422)->assertJsonValidationErrors('started_at');
+        unset($body['form_token']);
+
+        foreach ([$body, $this->body(['form_token' => 'garbage']), $this->body(['form_token' => $this->token($other)])] as $payload) {
+            $this->postJson($this->applyUrl(), $payload)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('form_token')
+                ->assertJsonPath('errors.form_token.0', 'Please reload the page and try again.');
+        }
+
+        // The old client-supplied timestamp proves nothing any more.
+        $this->postJson($this->applyUrl(), $body + ['started_at' => (int) (microtime(true) * 1000) - 10000])
+            ->assertStatus(422)->assertJsonValidationErrors('form_token');
 
         $this->assertSame(0, Applicant::query()->count());
+    }
+
+    public function test_answer_files_are_accepted_only_for_the_stages_file_questions(): void
+    {
+        // No file question: no file may come in, least of all under a typed answer's key.
+        $this->post($this->applyUrl(), $this->body(['answers' => ['availability' => 'weekends']]) + [
+            'answers_files' => ['age_18' => UploadedFile::fake()->create('yes.png', 10, 'image/png')],
+        ], ['Accept' => 'application/json'])->assertStatus(422)->assertJsonValidationErrors('answers_files');
+        $this->assertSame(0, Applicant::query()->count());
+
+        $this->opening->workflow->firstStage()->update(['settings' => ['questions' => [
+            ['key' => 'age_18', 'label' => 'Are you 18 or older?', 'type' => 'yes_no', 'required' => true, 'options' => [], 'help' => null],
+            ['key' => 'permit', 'label' => 'Work permit', 'type' => 'file', 'required' => false, 'options' => [], 'help' => null],
+        ]]]);
+
+        $this->post($this->applyUrl(), $this->body(['answers' => ['age_18' => 'no']]) + [
+            'answers_files' => [
+                'permit' => UploadedFile::fake()->create('permit.png', 10, 'image/png'),
+                'age_18' => UploadedFile::fake()->create('yes.png', 10, 'image/png'),
+            ],
+        ], ['Accept' => 'application/json'])->assertStatus(422)->assertJsonValidationErrors('answers_files');
+        $this->assertSame(0, Applicant::query()->count());
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_the_service_never_lets_a_file_replace_a_typed_answer(): void
+    {
+        $this->opening->workflow->firstStage()->update(['settings' => ['questions' => [
+            ['key' => 'age_18', 'label' => 'Are you 18 or older?', 'type' => 'yes_no', 'required' => true, 'options' => [], 'help' => null],
+            ['key' => 'permit', 'label' => 'Work permit', 'type' => 'file', 'required' => false, 'options' => [], 'help' => null],
+        ]]]);
+        $this->mock(AutomationEngine::class)->shouldReceive('fire');
+
+        $applicant = app(PublicApplyService::class)->apply($this->opening, [
+            'first_name' => 'Sam', 'last_name' => 'Lee', 'email' => 'sam@example.com', 'phone' => '5551234567',
+            'answers' => ['age_18' => 'no'],
+        ], [
+            'age_18' => UploadedFile::fake()->create('yes.png', 10, 'image/png'),
+            'permit' => UploadedFile::fake()->create('permit.png', 10, 'image/png'),
+        ], null);
+
+        $this->assertSame('no', $applicant->answers['age_18']);
+        $this->assertSame('permit.png', $applicant->answers['permit']['name']);
+        $this->assertCount(1, Storage::disk('local')->allFiles());
+    }
+
+    public function test_answers_submitted_fires_only_while_the_applicant_is_still_on_the_applied_stage(): void
+    {
+        $screen = $this->opening->workflow->stages()->where('type', 'review')->firstOrFail();
+
+        $engine = $this->mock(AutomationEngine::class);
+        // An entered_stage automation moves the applicant on.
+        $engine->shouldReceive('fire')->once()->with(\Mockery::type(Applicant::class), 'entered_stage')
+            ->andReturnUsing(fn (Applicant $applicant) => $applicant->forceFill(['hiring_workflow_stage_id' => $screen->id])->save());
+        $engine->shouldReceive('fire')->with(\Mockery::type(Applicant::class), 'answers_submitted')->never();
+
+        $this->postJson($this->applyUrl(), $this->body())->assertCreated();
+
+        $this->assertSame($screen->id, Applicant::query()->sole()->hiring_workflow_stage_id);
     }
 
     public function test_the_same_email_cannot_apply_twice_while_active(): void
@@ -276,7 +376,7 @@ class PublicApplyTest extends TestCase
         Applicant::query()->update(['status' => ApplicantStatus::Withdrawn->value]);
         $this->postJson($this->applyUrl(), $this->body())->assertCreated();
         $other = $this->makeOpening($this->opening->store, $this->opening->workflow);
-        $this->postJson($this->applyUrl($other), $this->body())->assertCreated();
+        $this->postJson($this->applyUrl($other), $this->body(['form_token' => $this->token($other)]))->assertCreated();
     }
 
     public function test_apply_is_throttled_per_ip(): void

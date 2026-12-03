@@ -5,7 +5,7 @@ Schedule::command('outbox:publish-pending')
     ->withoutOverlapping();
 
 // Hiring workflow: delayed automation runs that have come due, plus the idle
-// automations (no activity for N hours). Idempotent per stage entry.
+// automations (N hours since the applicant entered the stage). Idempotent per stage entry.
 Schedule::command('hiring:run-automations')
     ->everyFiveMinutes()
     ->withoutOverlapping();

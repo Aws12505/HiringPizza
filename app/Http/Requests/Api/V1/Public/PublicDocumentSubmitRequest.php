@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Api\V1\Public;
 
+use App\Enums\ApplicantStatus;
 use App\Enums\DocumentFieldType;
 use App\Enums\DocumentStatus;
 use App\Models\Applicant;
@@ -14,7 +15,8 @@ use Illuminate\Http\Exceptions\HttpResponseException;
 /**
  * Rules are built from the document's own field snapshot: one per field, by
  * type. The document must belong to the token's applicant (404) and must not
- * be completed yet (409); both are decided before any validation message.
+ * be completed yet (409), and the applicant must still be active (409, "This
+ * application is closed."); all are decided before any validation message.
  */
 class PublicDocumentSubmitRequest extends FormRequest
 {
@@ -25,6 +27,10 @@ class PublicDocumentSubmitRequest extends FormRequest
     public function authorize(): bool
     {
         $document = $this->document();
+
+        if ($this->applicant->status !== ApplicantStatus::Active) {
+            throw new HttpResponseException(response()->json(['message' => 'This application is closed.'], 409));
+        }
 
         if ($document->status === DocumentStatus::Completed) {
             throw new HttpResponseException(response()->json(['message' => 'This document is already completed.'], 409));

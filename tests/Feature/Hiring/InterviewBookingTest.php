@@ -13,6 +13,7 @@ use App\Models\Store;
 use App\Services\Hiring\AutomationEngine;
 use App\Services\Hiring\InterviewService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
 use Mockery\MockInterface;
@@ -237,6 +238,27 @@ class InterviewBookingTest extends TestCase
             ->assertStatus(409);
 
         $this->assertSame(0, InterviewBooking::query()->count());
+    }
+
+    public function test_the_locked_portal_booking_rechecks_the_interview_stage(): void
+    {
+        // The portal checked the stage, then the applicant was moved out of it.
+        $this->recordTriggers();
+        $applicant = $this->applicant(['hiring_workflow_stage_id' => $this->workflow->stages()->where('type', StageType::Review->value)->firstOrFail()->id]);
+
+        try {
+            app(InterviewService::class)->book($applicant, $this->slot(), 'applicant', null, true);
+            $this->fail('The booking should have been refused.');
+        } catch (HttpResponseException $e) {
+            $this->assertSame(409, $e->getResponse()->getStatusCode());
+            $this->assertSame('Interviews cannot be scheduled right now.', $e->getResponse()->getData(true)['message']);
+        }
+
+        $this->assertSame(0, InterviewBooking::query()->count());
+
+        // Staff are not held to the stage.
+        app(InterviewService::class)->book($applicant, $this->slot(), 'user', $this->authUser->id);
+        $this->assertSame(1, InterviewBooking::query()->count());
     }
 
     public function test_two_bookings_into_one_place_leave_the_second_rejected(): void

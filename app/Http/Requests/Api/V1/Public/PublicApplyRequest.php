@@ -55,12 +55,23 @@ class PublicApplyRequest extends FormRequest
             'phone' => ['required', 'string', 'max:40', PublicApplyService::phoneRule()],
             'source' => ['nullable', 'string', 'max:50'],
             'resume' => ['nullable', ...self::FILE_RULES],
-            'started_at' => ['required', 'numeric', function (string $attribute, mixed $value, \Closure $fail): void {
-                if ((int) (microtime(true) * 1000) - (float) $value < 3000) {
-                    $fail('The form was submitted too quickly.');
+            // Issued by GET openings/{slug}; proves the page was open for a while.
+            'form_token' => ['bail', 'required', 'string', function (string $attribute, mixed $value, \Closure $fail) use ($service): void {
+                $error = $service->formTokenError($this->opening, $value);
+
+                if ($error !== null) {
+                    $fail($error);
                 }
             }],
             ...$service->questionRules($questions),
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'form_token.required' => 'Please reload the page and try again.',
+            'form_token.string' => 'Please reload the page and try again.',
         ];
     }
 

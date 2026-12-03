@@ -69,6 +69,16 @@ class ApplicantPipelineService
                 ], fn ($value) => $value !== null), $actor, $userId);
             }
 
+            // A closed application keeps no interview place: free the slot.
+            if (in_array($to->type, [StageType::Rejected, StageType::Hired], true)) {
+                app(InterviewService::class)->cancelFutureBookings(
+                    $applicant,
+                    $to->type === StageType::Rejected ? 'rejected' : 'hired',
+                    $actor,
+                    $userId,
+                );
+            }
+
             $this->recordEvent('hiring.v1.applicant.stage_changed', [
                 'applicant_id' => $applicant->id,
                 'job_opening_id' => $applicant->job_opening_id,

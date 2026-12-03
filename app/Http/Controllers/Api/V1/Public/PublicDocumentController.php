@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1\Public;
 
+use App\Enums\ApplicantStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Public\PublicDocumentSubmitRequest;
 use App\Services\Hiring\DocumentSigningService;
@@ -22,6 +23,10 @@ class PublicDocumentController extends Controller
 
         if ($document === null) {
             return response()->json(['message' => 'Not found'], 404);
+        }
+
+        if ($applicant->status !== ApplicantStatus::Active) {
+            return response()->json(['message' => 'This application is closed.'], 409);
         }
 
         $this->signing->markViewed($document);

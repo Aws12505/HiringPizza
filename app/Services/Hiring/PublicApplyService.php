@@ -16,6 +16,7 @@ use App\Services\HiringEvents\HiringEventFactory;
 use App\Services\HiringEvents\HiringOutboxService;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -34,6 +35,11 @@ class PublicApplyService
     private const FILE_TYPES = ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'];
 
     private const FILE_MAX_KB = 10240;
+
+    /**
+     * Seconds a visitor must spend on the apply page before the form is accepted.
+     */
+    public const MIN_FILL_SECONDS = 3;
 
     // ---------------------------------------------------------------- openings
 
@@ -83,7 +89,49 @@ class PublicApplyService
             'availability_type' => $opening->availability_type?->value,
             'position' => $opening->position?->label,
             'questions' => $this->questionsOf($opening->workflow()->firstOrFail()->firstStage()),
+            'form_token' => $this->formToken($opening),
         ];
+    }
+
+    /**
+     * Server-issued proof of when the apply page was opened: the slug and the
+     * issue time, encrypted. The apply request must send it back.
+     */
+    public function formToken(JobOpening $opening): string
+    {
+        return Crypt::encryptString(json_encode([
+            'slug' => $opening->slug,
+            'issued_at' => (float) now()->format('U.u'),
+        ]));
+    }
+
+    /**
+     * The message to fail with when the token is missing, not ours, for another
+     * opening, or issued less than MIN_FILL_SECONDS ago; null when it is fine.
+     */
+    public function formTokenError(JobOpening $opening, mixed $token): ?string
+    {
+        $retry = 'Please reload the page and try again.';
+
+        if (! is_string($token) || $token === '') {
+            return $retry;
+        }
+
+        try {
+            $payload = json_decode(Crypt::decryptString($token), true);
+        } catch (\Throwable) {
+            return $retry;
+        }
+
+        if (! is_array($payload) || ($payload['slug'] ?? null) !== $opening->slug || ! is_numeric($payload['issued_at'] ?? null)) {
+            return $retry;
+        }
+
+        if ((float) now()->format('U.u') - (float) $payload['issued_at'] < self::MIN_FILL_SECONDS) {
+            return 'The form was submitted too quickly.';
+        }
+
+        return null;
     }
 
     // ------------------------------------------------------------------- apply
@@ -138,7 +186,7 @@ class PublicApplyService
                     ]);
                 }
 
-                $files = $this->storeAnswerFiles($applicant, $answerFiles);
+                $files = $this->storeAnswerFiles($applicant, $questions, $answerFiles);
                 if ($files !== []) {
                     $applicant->answers = array_merge($applicant->answers ?? [], $files);
                 }
@@ -166,8 +214,15 @@ class PublicApplyService
         });
 
         $engine = app(AutomationEngine::class);
+        $stageId = $applicant->hiring_workflow_stage_id;
+
         $engine->fire($applicant, 'entered_stage');
-        $engine->fire($applicant, 'answers_submitted');
+
+        // An entered_stage automation may have moved the applicant on: the
+        // answers belong to the stage they were given on.
+        if ($applicant->refresh()->hiring_workflow_stage_id === $stageId) {
+            $engine->fire($applicant, 'answers_submitted');
+        }
 
         return $applicant;
     }
@@ -285,9 +340,15 @@ class PublicApplyService
             return empty($applicant->answers);
         }
 
+        // By event id, not by time: several events can share one second.
+        $enteredEventId = (int) $applicant->events()
+            ->where('type', 'stage_changed')
+            ->where('data->to_stage_id', $applicant->stage->id)
+            ->max('id');
+
         return ! $applicant->events()
             ->where('type', 'answers_submitted')
-            ->where('created_at', '>=', $applicant->stage_entered_at)
+            ->where('id', '>', $enteredEventId)
             ->exists();
     }
 
@@ -298,11 +359,12 @@ class PublicApplyService
     public function submitAnswers(Applicant $applicant, array $data, array $answerFiles): Applicant
     {
         $questions = $this->questionsOf($applicant->stage);
+        $stageId = $applicant->hiring_workflow_stage_id;
 
         DB::transaction(function () use ($applicant, $questions, $data, $answerFiles) {
             $current = $applicant->answers ?? [];
             $new = $this->cleanAnswers($questions, $data['answers'] ?? []);
-            $files = $this->storeAnswerFiles($applicant, $answerFiles);
+            $files = $this->storeAnswerFiles($applicant, $questions, $answerFiles);
 
             foreach ($files as $key => $file) {
                 $old = $current[$key] ?? null;
@@ -318,7 +380,10 @@ class PublicApplyService
             ], 'applicant');
         });
 
-        app(AutomationEngine::class)->fire($applicant, 'answers_submitted');
+        // Only while the applicant is still on the stage the answers were given on.
+        if ($applicant->refresh()->hiring_workflow_stage_id === $stageId) {
+            app(AutomationEngine::class)->fire($applicant, 'answers_submitted');
+        }
 
         return $applicant->refresh();
     }
@@ -332,6 +397,8 @@ class PublicApplyService
             ])->save();
 
             ApplicantTimeline::record($applicant, 'withdrawn', [], 'applicant');
+
+            app(InterviewService::class)->cancelFutureBookings($applicant, 'withdrawn', 'applicant');
 
             $opening = $applicant->opening()->with('store')->firstOrFail();
             $this->notifyStaff($opening, $applicant, 'applicant_withdrew', 'Applicant withdrew', "{$applicant->first_name} {$applicant->last_name} withdrew from {$opening->title}.");
@@ -362,9 +429,12 @@ class PublicApplyService
      */
     public function questionRules(array $questions): array
     {
+        $fileKeys = $this->fileKeys($questions);
+
         $rules = [
             'answers' => ['nullable', 'array'],
-            'answers_files' => ['nullable', 'array'],
+            // Only the stage's file questions may carry a file.
+            'answers_files' => ['nullable', 'array', $fileKeys === [] ? 'max:0' : 'array:'.implode(',', $fileKeys)],
         ];
 
         foreach ($questions as $question) {
@@ -414,6 +484,18 @@ class PublicApplyService
     }
 
     /**
+     * @param  array<int, array<string, mixed>>  $questions
+     * @return array<int, string>
+     */
+    private function fileKeys(array $questions): array
+    {
+        return array_values(array_map(
+            fn ($question) => (string) $question['key'],
+            array_filter($questions, fn ($question) => $question['type'] === QuestionType::File->value),
+        ));
+    }
+
+    /**
      * Only the keys the stage asks for, trimmed; file questions are handled apart.
      *
      * @param  array<int, array<string, mixed>>  $questions
@@ -455,14 +537,18 @@ class PublicApplyService
     // ----------------------------------------------------------------- files
 
     /**
+     * Stores the files of the stage's file questions; any other key is ignored,
+     * so a file can never take the place of a typed answer.
+     *
+     * @param  array<int, array<string, mixed>>  $questions
      * @param  array<string, UploadedFile>  $files
      * @return array<string, array{path: string, name: string}>
      */
-    private function storeAnswerFiles(Applicant $applicant, array $files): array
+    private function storeAnswerFiles(Applicant $applicant, array $questions, array $files): array
     {
         $stored = [];
 
-        foreach ($files as $key => $file) {
+        foreach (array_intersect_key($files, array_flip($this->fileKeys($questions))) as $key => $file) {
             $stored[$key] = ['path' => $this->store($file, $applicant), 'name' => $this->fileName($file)];
         }
 
