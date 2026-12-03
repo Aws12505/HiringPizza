@@ -19,6 +19,7 @@ use App\Models\EmployeePosition;
 use App\Models\EmployeeStatusHistory;
 use App\Models\EmployeeStore;
 use App\Models\Store;
+use App\Services\Hiring\DocumentSigningService;
 use App\Services\HiringEvents\HiringEventFactory;
 use App\Services\HiringEvents\HiringOutboxService;
 use App\Services\HiringEvents\ModelChangeSet;
@@ -67,7 +68,7 @@ class EmployeeWorkflowService
             $this->createAuditLog($employee, $actorUserId, 'create', [
                 'store_number' => $store->store_number,
                 'workflow' => 'employee.create',
-                'payload' => $this->normalizeAuditPayload($data),
+                'payload' => $this->employeeAuditPayload($data),
             ]);
 
             $loadedEmployee = $this->loadEmployee($employee->fresh());
@@ -199,7 +200,7 @@ class EmployeeWorkflowService
             $this->createAuditLog($employee, $actorUserId, 'update', [
                 'store_number' => $store->store_number,
                 'workflow' => 'employee.update',
-                'payload' => $this->normalizeAuditPayload($data),
+                'payload' => $this->employeeAuditPayload($data),
             ]);
 
             $loadedEmployee = $this->loadEmployee($employee->fresh());
@@ -653,6 +654,21 @@ class EmployeeWorkflowService
     private function snapshotChangeKeys(array $before, array $after): array
     {
         return array_values(array_unique(array_merge(array_keys($before), array_keys($after))));
+    }
+
+    /**
+     * The audit copy of an employee create/update payload: everything the
+     * request carried, except the SSN, which is kept masked (last four only).
+     */
+    private function employeeAuditPayload(array $data): array
+    {
+        $payload = $this->normalizeAuditPayload($data);
+
+        if (isset($payload['ssn']) && is_string($payload['ssn']) && $payload['ssn'] !== '') {
+            $payload['ssn'] = DocumentSigningService::maskSsn($payload['ssn']);
+        }
+
+        return $payload;
     }
 
     private function normalizeAuditPayload(mixed $value): mixed

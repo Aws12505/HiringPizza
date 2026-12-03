@@ -50,6 +50,19 @@ return [
         'retry_ms' => 100,
     ],
 
+    // The LC Portal's public origin. The applicant links in emails
+    // ({url}/applicant/{token}) and the apply pages ({url}/apply/{slug}) are
+    // built on it. No default: a wrong one would put dead links in emails.
+    'lc_portal' => [
+        'url' => env('LC_PORTAL_URL'),
+    ],
+
+    // The wall-clock zone interview slots are entered in (series start/end
+    // times) and shown in emails. Slots are stored in UTC.
+    'hiring' => [
+        'timezone' => env('HIRING_TIMEZONE', 'America/New_York'),
+    ],
+
     // Shared-secret header for the export routes (routes/api.php). Blank means
     // those four routes return 500 — set it or they cannot be used at all.
     'x_secret_key' => env('X_SECRET_KEY'),

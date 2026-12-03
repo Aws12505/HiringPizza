@@ -1,13 +1,30 @@
 <?php
 
 use App\Http\Controllers\Api\ReportDatasetController;
-use App\Http\Controllers\Api\V1\EmployeeWorkflowController;
+use App\Http\Controllers\Api\V1\ApplicantController;
+use App\Http\Controllers\Api\V1\ApplicantDocumentController;
+use App\Http\Controllers\Api\V1\ApplicantHireController;
+use App\Http\Controllers\Api\V1\ApplicantMessageController;
+use App\Http\Controllers\Api\V1\CalendarFeedController;
+use App\Http\Controllers\Api\V1\DocumentTemplateController;
 use App\Http\Controllers\Api\V1\EmployeeMetricController;
+use App\Http\Controllers\Api\V1\EmployeeWorkflowController;
+use App\Http\Controllers\Api\V1\HiringAutomationController;
+use App\Http\Controllers\Api\V1\HiringRequestController;
+use App\Http\Controllers\Api\V1\HiringSetupController;
+use App\Http\Controllers\Api\V1\HiringWorkflowController;
+use App\Http\Controllers\Api\V1\InterviewBookingController;
+use App\Http\Controllers\Api\V1\InterviewSlotController;
+use App\Http\Controllers\Api\V1\JobOpeningController;
 use App\Http\Controllers\Api\V1\LaborController;
+use App\Http\Controllers\Api\V1\ManagerDashboardController;
+use App\Http\Controllers\Api\V1\MessageTemplateController;
+use App\Http\Controllers\Api\V1\Public\PublicApplicantController;
+use App\Http\Controllers\Api\V1\Public\PublicApplyController;
+use App\Http\Controllers\Api\V1\Public\PublicDocumentController;
+use App\Http\Controllers\Api\V1\Public\PublicInterviewController;
 use App\Http\Controllers\Api\V1\ReferenceCatalogController;
 use App\Http\Controllers\Api\V1\SeparationRequestController;
-use App\Http\Controllers\Api\V1\HiringRequestController;
-use App\Http\Controllers\Api\V1\ManagerDashboardController;
 use App\Http\Controllers\Api\V1\ShirtCatalogController;
 use App\Http\Controllers\Api\V1\ShirtMilestoneController;
 use App\Http\Controllers\Api\V1\WorkflowRequestController;
@@ -97,7 +114,7 @@ Route::prefix('v1')->middleware(['throttle:api', 'auth.token.store'])->group(fun
         ->name('api.v1.store-shirt-milestones.index');
     // Unified calendar feed. Stores are in the query (stores=a,b), not the path:
     // the pizzasys rule must read store_id_sources.query ["stores"] with policy "all".
-    Route::get('calendar/feed', \App\Http\Controllers\Api\V1\CalendarFeedController::class)
+    Route::get('calendar/feed', CalendarFeedController::class)
         ->name('api.v1.calendar.feed');
 
     Route::prefix('stores/{storeId}')
@@ -123,7 +140,6 @@ Route::prefix('v1')->middleware(['throttle:api', 'auth.token.store'])->group(fun
 
             Route::patch('employees/{employee}/status', [EmployeeWorkflowController::class, 'changeStatus'])
                 ->name('api.v1.stores.employees.change-status');
-
 
             // Separation Request Workflow
             Route::get('requests', [WorkflowRequestController::class, 'index'])
@@ -178,6 +194,71 @@ Route::prefix('v1')->middleware(['throttle:api', 'auth.token.store'])->group(fun
             Route::get('employees/{employee}/shirts', [ShirtMilestoneController::class, 'employeeHistory'])
                 ->whereNumber('employee')
                 ->name('api.v1.stores.employees.shirts');
+
+            // Hiring workflow (applicant tracking). See docs/hiring-workflow.md.
+            // Openings
+            Route::get('openings', [JobOpeningController::class, 'index'])
+                ->name('api.v1.stores.openings.index');
+            Route::post('openings', [JobOpeningController::class, 'store'])
+                ->name('api.v1.stores.openings.store');
+            Route::get('openings/{opening}', [JobOpeningController::class, 'show'])
+                ->whereNumber('opening')->name('api.v1.stores.openings.show');
+            Route::put('openings/{opening}', [JobOpeningController::class, 'update'])
+                ->whereNumber('opening')->name('api.v1.stores.openings.update');
+            Route::post('openings/{opening}/status', [JobOpeningController::class, 'status'])
+                ->whereNumber('opening')->name('api.v1.stores.openings.status');
+
+            // Applicants
+            Route::get('applicants', [ApplicantController::class, 'index'])
+                ->name('api.v1.stores.applicants.index');
+            Route::get('applicants/{applicant}', [ApplicantController::class, 'show'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.show');
+            Route::post('applicants/{applicant}/move', [ApplicantController::class, 'move'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.move');
+            Route::post('applicants/{applicant}/reject', [ApplicantController::class, 'reject'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.reject');
+            Route::post('applicants/{applicant}/notes', [ApplicantController::class, 'note'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.note');
+            Route::post('applicants/{applicant}/owner', [ApplicantController::class, 'owner'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.owner');
+            Route::get('applicants/{applicant}/resume', [ApplicantController::class, 'resume'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.resume');
+            // Answer keys are question keys, e.g. "work_permit".
+            Route::get('applicants/{applicant}/answers/{key}/file', [ApplicantController::class, 'answerFile'])
+                ->whereNumber('applicant')->where('key', '[A-Za-z0-9_]+')
+                ->name('api.v1.stores.applicants.answers.file');
+
+            // Applicant email
+            Route::post('applicants/{applicant}/email', [ApplicantMessageController::class, 'send'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.email');
+            Route::post('applicants/{applicant}/portal-link', [ApplicantMessageController::class, 'portalLink'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.portal-link');
+
+            // Interviews
+            Route::get('interview-slots', [InterviewSlotController::class, 'index'])
+                ->name('api.v1.stores.interview-slots.index');
+            Route::post('interview-slots', [InterviewSlotController::class, 'store'])
+                ->name('api.v1.stores.interview-slots.store');
+            Route::put('interview-slots/{slot}', [InterviewSlotController::class, 'update'])
+                ->whereNumber('slot')->name('api.v1.stores.interview-slots.update');
+            Route::delete('interview-slots/{slot}', [InterviewSlotController::class, 'destroy'])
+                ->whereNumber('slot')->name('api.v1.stores.interview-slots.destroy');
+            Route::post('applicants/{applicant}/bookings', [InterviewBookingController::class, 'store'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.bookings.store');
+            Route::post('interview-bookings/{booking}/outcome', [InterviewBookingController::class, 'outcome'])
+                ->whereNumber('booking')->name('api.v1.stores.interview-bookings.outcome');
+
+            // Documents and hire
+            Route::post('applicants/{applicant}/documents', [ApplicantDocumentController::class, 'send'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.documents.send');
+            Route::get('applicants/{applicant}/documents/{document}/pdf', [ApplicantDocumentController::class, 'pdf'])
+                ->whereNumber(['applicant', 'document'])->name('api.v1.stores.applicants.documents.pdf');
+            Route::get('applicants/{applicant}/documents/{document}/files/{key}', [ApplicantDocumentController::class, 'file'])
+                ->whereNumber(['applicant', 'document'])
+                ->where(['key' => '[A-Za-z0-9_-]+'])
+                ->name('api.v1.stores.applicants.documents.file');
+            Route::post('applicants/{applicant}/hire', [ApplicantHireController::class, 'hire'])
+                ->whereNumber('applicant')->name('api.v1.stores.applicants.hire');
         });
 
     // Employee Shirt Milestones — the fulfilment side, which works across every
@@ -235,4 +316,71 @@ Route::prefix('v1')->middleware(['throttle:api', 'auth.token.store'])->group(fun
         ->whereNumber('template')->name('api.v1.shirt-templates.update');
     Route::delete('shirt-templates/{template}', [ShirtCatalogController::class, 'destroyTemplate'])
         ->whereNumber('template')->name('api.v1.shirt-templates.destroy');
+
+    // Hiring workflow (applicant tracking), across stores / setup. Literal
+    // paths first, then the {param} ones. See docs/hiring-workflow.md.
+    Route::get('openings', [JobOpeningController::class, 'indexGlobal'])
+        ->name('api.v1.openings.index');
+    Route::get('applicants', [ApplicantController::class, 'indexGlobal'])
+        ->name('api.v1.applicants.index');
+    Route::get('interview-slots', [InterviewSlotController::class, 'indexGlobal'])
+        ->name('api.v1.interview-slots.index');
+    Route::get('hiring-setup', [HiringSetupController::class, 'catalog'])
+        ->name('api.v1.hiring-setup.index');
+
+    Route::post('hiring-workflows', [HiringWorkflowController::class, 'store'])
+        ->name('api.v1.hiring-workflows.store');
+    Route::put('hiring-workflows/{workflow}', [HiringWorkflowController::class, 'update'])
+        ->whereNumber('workflow')->name('api.v1.hiring-workflows.update');
+    Route::delete('hiring-workflows/{workflow}', [HiringWorkflowController::class, 'destroy'])
+        ->whereNumber('workflow')->name('api.v1.hiring-workflows.destroy');
+    Route::put('hiring-workflows/{workflow}/stages/{stage}/automations', [HiringAutomationController::class, 'sync'])
+        ->whereNumber(['workflow', 'stage'])->name('api.v1.hiring-workflows.stages.automations.sync');
+
+    Route::post('message-templates', [MessageTemplateController::class, 'store'])
+        ->name('api.v1.message-templates.store');
+    Route::put('message-templates/{template}', [MessageTemplateController::class, 'update'])
+        ->whereNumber('template')->name('api.v1.message-templates.update');
+    Route::delete('message-templates/{template}', [MessageTemplateController::class, 'destroy'])
+        ->whereNumber('template')->name('api.v1.message-templates.destroy');
+
+    Route::post('document-templates', [DocumentTemplateController::class, 'store'])
+        ->name('api.v1.document-templates.store');
+    Route::put('document-templates/{template}', [DocumentTemplateController::class, 'update'])
+        ->whereNumber('template')->name('api.v1.document-templates.update');
+    Route::delete('document-templates/{template}', [DocumentTemplateController::class, 'destroy'])
+        ->whereNumber('template')->name('api.v1.document-templates.destroy');
 });
+
+// The public apply pages and the applicant portal: no auth.token.store and no
+// pizzasys rule. The applicant's secret portal token in the path is the only
+// credential, and the limits are per IP (AppServiceProvider).
+Route::prefix('v1/public')
+    ->middleware('throttle:public')
+    ->where(['slug' => '[A-Za-z0-9_-]+', 'token' => '[A-Za-z0-9]+'])
+    ->group(function (): void {
+        Route::get('openings/{slug}', [PublicApplyController::class, 'opening'])
+            ->name('api.v1.public.openings.show');
+        Route::post('openings/{slug}/apply', [PublicApplyController::class, 'apply'])
+            ->middleware('throttle:public-apply')
+            ->name('api.v1.public.openings.apply');
+
+        Route::get('applicant/{token}', [PublicApplicantController::class, 'show'])
+            ->name('api.v1.public.applicant.show');
+        Route::post('applicant/{token}/answers', [PublicApplicantController::class, 'answers'])
+            ->name('api.v1.public.applicant.answers');
+        Route::post('applicant/{token}/withdraw', [PublicApplicantController::class, 'withdraw'])
+            ->name('api.v1.public.applicant.withdraw');
+
+        Route::get('applicant/{token}/slots', [PublicInterviewController::class, 'slots'])
+            ->name('api.v1.public.applicant.slots');
+        Route::post('applicant/{token}/bookings', [PublicInterviewController::class, 'book'])
+            ->name('api.v1.public.applicant.bookings.store');
+        Route::post('applicant/{token}/bookings/{booking}/cancel', [PublicInterviewController::class, 'cancel'])
+            ->whereNumber('booking')->name('api.v1.public.applicant.bookings.cancel');
+
+        Route::get('applicant/{token}/documents/{document}', [PublicDocumentController::class, 'show'])
+            ->whereNumber('document')->name('api.v1.public.applicant.documents.show');
+        Route::post('applicant/{token}/documents/{document}', [PublicDocumentController::class, 'submit'])
+            ->whereNumber('document')->name('api.v1.public.applicant.documents.submit');
+    });

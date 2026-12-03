@@ -1,8 +1,18 @@
 <?php
 
-
 Schedule::command('outbox:publish-pending')
     ->everyFiveMinutes()
+    ->withoutOverlapping();
+
+// Hiring workflow: delayed automation runs that have come due, plus the idle
+// automations (N hours since the applicant entered the stage). Idempotent per stage entry.
+Schedule::command('hiring:run-automations')
+    ->everyFiveMinutes()
+    ->withoutOverlapping();
+
+// Reminds applicants of interviews roughly 24 hours ahead; one reminder per booking.
+Schedule::command('hiring:send-interview-reminders')
+    ->everyFifteenMinutes()
     ->withoutOverlapping();
 
 // Opens a shirt milestone for each completed month of tenure. Idempotent:
